@@ -2,11 +2,11 @@
 #define STRINGS_H
 #include <cstdint>
 #include <cstring>
-#include <iostream>
-#include <ostream>
+#include <immintrin.h>
 #include <istream>
 #include <optional>
-#include <immintrin.h>
+#include <ostream>
+#include <type_traits>
 
 
 // TODO: Add a split function
@@ -20,14 +20,32 @@
 
 
 namespace strings {
+    typedef enum: std::uint8_t {
+        // Makes the string object 24 bytes in size, use this to force the string object to a set width because by default the string size is size_t
+        // Also makes the SSO buffer to hold 22 bytes maximum
+        size_64,
+        // Makes the string object 16 bytes in size, use this if you know that the size of the string you are holding does not exceed 2 gb in heap
+        // Also makes the SSO buffer to hold 14 bytes maximum
+        size_32,
+        // Makes the string object 24 bytes or 16 bytes depending on CPU architecture, used as default parameter for CTAD
+        size_t
+    } Size;
+
     class str;
 
-    // Mutable string type
-    template<typename T = std::uint64_t> // In this instance the struct size becomes 24 bytes instead of 16 but user can
-    // decrease the size for performance
+    /* Mutable string type, template size is size_t by default but the other options are:
+    - size_64: Makes the string object 24 bytes in size
+    - size_32: Makes the string object 16 bytes in size
+     */
+    template<Size S = size_t>
     class string {
+        using T = std::conditional_t<S == size_64, std::uint64_t, std::conditional_t<S == size_32, std::uint32_t,
+            std::conditional_t<S == size_t, std::size_t, std::size_t> > >;
         static constexpr T SIZE_SSO = sizeof(T) + sizeof(T) + sizeof(char *);
         static constexpr T SIZE_T_MAX = ~(T(1) << (sizeof(T) * 8 - 1));
+        template<Size>
+        friend class string;
+        friend class str;
 
         union {
             struct {
@@ -50,8 +68,9 @@ namespace strings {
             return byte & 0x80;
         }
 
+        template<Size Temp>
         // I will probably thank myself since it reduces a lot of boilerplate
-        static void get_len_and_data(const string &object, T &len, const char *&data) {
+        static void get_len_and_data(const string<Temp> &object, std::size_t &len, const char *&data) {
             if (object.is_short()) {
                 data = object.string_small.string;
                 len = object.string_small.size & 0x7F;
@@ -61,75 +80,23 @@ namespace strings {
             }
         }
 
-        static void realloc(string &s1, T capacity) {
+        template<Size Temp>
+        static void realloc(string<Temp> &s1, std::size_t capacity) {
             if (s1.is_short()) {
                 std::uint8_t len = s1.string_small.size & 0x7F;
-                char *temp = new char[capacity + 1];
+                auto temp = new char[capacity + 1];
                 std::memcpy(temp, s1.string_small.string, len + 1);
                 s1.string_.string = temp;
                 s1.string_.size = len;
                 s1.string_.capacity = capacity;
             } else {
-                char *temp = new char[capacity + 1];
+                auto temp = new char[capacity + 1];
                 std::memcpy(temp, s1.string_.string, s1.string_.size + 1);
                 delete[] s1.string_.string;
                 s1.string_.string = temp;
                 s1.string_.capacity = capacity;
             }
         }
-
-        [[nodiscard]] std::int64_t compare(const string &other) const noexcept {
-            T min_len;
-            T len1, len2;
-            char *str1;
-            char *str2;
-            get_len_and_data(this, len1, str1);
-            get_len_and_data(other, len2, str2);
-            if (len1 < len2) {
-                min_len = len1;
-            } else {
-                min_len = len2;
-            }
-            const int cmp = std::memcmp(str1, str2, min_len);
-            if (cmp != 0) {
-                return cmp;
-            }
-            if (len1 < len2) {
-                return -1;
-            }
-            if (len1 > len2) {
-                return 1;
-            }
-            return 0;
-        }
-
-        [[nodiscard]] std::int64_t compare(const char *other) const noexcept {
-            T min_len;
-            T len1;
-            std::uint64_t len2 = std::strlen(other);
-            char *str1;
-            get_len_and_data(this, len1, str1);
-            if (len1 < len2) {
-                min_len = len1;
-            } else {
-                min_len = len2;
-            }
-            const int cmp = std::memcmp(str1, other, min_len);
-            if (cmp != 0) {
-                return cmp;
-            }
-            if (len1 < len2) {
-                return -1;
-            }
-            if (len1 > len2) {
-                return 1;
-            }
-            return 0;
-        }
-
-        [[nodiscard]] std::int64_t compare(const str &other) const noexcept;
-
-        friend class str;
 
     public:
         string() : string_small{} {
@@ -138,7 +105,7 @@ namespace strings {
 
         // If user passes an integer in parenthesis, it will force a heap allocation so prevent SSO
         // in case they know that buffer will become heap allocated later on
-        explicit string(std::uint64_t bytes) {
+        explicit string(std::size_t bytes) {
             string_.string = new char[bytes]; // I don't think anyone is stupid enough to allocate 0
             string_.string[0] = '\0';
             string_.size = 0;
@@ -147,7 +114,7 @@ namespace strings {
 
         // Assigns string literal to struct
         string(const char *s) {
-            T len = std::strlen(s);
+            std::size_t len = std::strlen(s);
             if (len < sizeof(string_small.string)) {
                 std::memcpy(string_small.string, s, len + 1);
                 string_small.size = len | 0x80;
@@ -161,9 +128,10 @@ namespace strings {
 
         // Copy constructor, learned about it today but it copies the struct to the constructor so if i am correct
         // it triggers when strings::string string2 = string1;
-        string(const string &other) {
+        template<Size Temp>
+        string(const string<Temp> &other) {
             const char *src;
-            T len;
+            std::size_t len;
             get_len_and_data(other, len, src);
             if (len < sizeof(string_small.string)) {
                 std::memcpy(string_small.string, src, len + 1);
@@ -178,12 +146,13 @@ namespace strings {
 
         // Copy assignment constructor, if this is already initialized then it will get overridden i.e.
         // string2 = string1 where string2 already holds a value
-        string &operator=(string const &second) {
+        template<Size Temp>
+        string &operator=(string<Temp> const &second) {
             if (this == &second) {
                 return *this;
             }
             const char *src;
-            T len;
+            std::size_t len;
             get_len_and_data(second, len, src);
             if (!is_short() && len < string_.capacity) {
                 std::memcpy(string_.string, src, len + 1);
@@ -211,13 +180,12 @@ namespace strings {
             }
         }
 
+        template<Size Temp>
         // This shouldddd work with both string struct
-        friend string operator+(const string &first, const string &second) {
+        friend string operator+(const string<Temp> &first, const string<Temp> &second) {
             string res;
-            T len1;
-            T len2;
-            const char *src1;
-            const char *src2;
+            std::size_t len1, len2;
+            const char *src1, *src2;
             get_len_and_data(first, len1, src1);
             get_len_and_data(second, len2, src2);
             T total_len = len1 + len2;
@@ -237,13 +205,12 @@ namespace strings {
         }
 
         string &operator+=(const string &second) {
-            T len1;
-            T len2;
+            std::size_t len1, len2;
             const char *src1;
             const char *src2;
             get_len_and_data(*this, len1, src1);
             get_len_and_data(second, len2, src2);
-            T total_len = len1 + len2;
+            std::size_t total_len = len1 + len2;
 
             if (total_len < SIZE_SSO - 1) {
                 std::memcpy(string_small.string, src1, len1);
@@ -259,14 +226,15 @@ namespace strings {
             return *this;
         }
 
+        template<Size Temp>
         // Case where arg1 is struct and arg2 is string literal
-        friend string operator+(const string &first, const char *second) {
+        friend string operator+(const string<Temp> &first, const char *second) {
             string res;
-            T len1;
+            std::size_t len1;
             const char *src1;
             get_len_and_data(first, len1, src1);
-            T len2 = strlen(second);
-            T total_len = len1 + len2;
+            const std::size_t len2 = strlen(second);
+            std::size_t total_len = len1 + len2;
             if (total_len < SIZE_SSO - 1) {
                 std::memcpy(res.string_small.string, src1, len1);
                 std::memcpy(res.string_small.string + len1, second, len2 + 1);
@@ -282,11 +250,11 @@ namespace strings {
         }
 
         string &operator+=(const char *second) {
-            T len1;
+            std::size_t len1;
             const char *src1;
             get_len_and_data(*this, len1, src1);
-            T len2 = strlen(second);
-            T total_len = len1 + len2;
+            std::size_t len2 = strlen(second);
+            std::size_t total_len = len1 + len2;
             if (total_len < SIZE_SSO - 1) {
                 std::memcpy(string_small.string, src1, len1);
                 std::memcpy(string_small.string + len1, second, len2 + 1);
@@ -301,14 +269,15 @@ namespace strings {
             return *this;
         }
 
+        template<Size Temp>
         // Case where arg1 is string literal and arg2 is struct
-        friend string operator+(const char *second, const string &first) {
+        friend string operator+(const char *second, const string<Temp> &first) {
             string res;
-            T len1;
+            std::size_t len1;
             const char *src1;
             get_len_and_data(first, len1, src1);
-            T len2 = strlen(second);
-            T total_len = len1 + len2;
+            const std::size_t len2 = strlen(second);
+            std::size_t total_len = len1 + len2;
             if (total_len < SIZE_SSO - 1) {
                 std::memcpy(res.string_small.string, second, len2);
                 std::memcpy(res.string_small.string + len2, src1, len1 + 1);
@@ -323,8 +292,9 @@ namespace strings {
             return res;
         }
 
+        template<Size Temp>
         // Move constructor
-        string(string &&other) noexcept {
+        string(string<Temp> &&other) noexcept {
             if (other.is_short()) {
                 std::memcpy(string_small.string, other.string_small.string, (other.string_small.size & 0x7F) + 1);
                 string_small.size = other.string_small.size;
@@ -340,13 +310,14 @@ namespace strings {
             }
         }
 
+        template<Size Temp>
         // Move assign constructor
-        string &operator=(string &&other) noexcept {
+        string &operator=(string<Temp> &&other) noexcept {
             if (this == &other) {
                 return *this;
             }
             if (other.is_short()) {
-                T len = other.string_small.size & 0x7F;
+                std::size_t len = other.string_small.size & 0x7F;
                 const char *src = other.string_small.string;
                 // If a user pre-allocates capacity, it will respect that instead of converting back to SSO
                 if (!is_short() && string_.capacity > len) {
@@ -388,147 +359,265 @@ namespace strings {
         [[nodiscard]] T size() const {
             if (is_short()) {
                 return string_small.size & 0x7F;
-            } else {
-                return string_.size;
             }
+            return string_.size;
         }
 
         // Temporarily added it to just check if an object is SSO or not but I need to flesh it out later
         [[nodiscard]] T capacity() const noexcept {
             if (is_short()) {
                 return 0;
-            } else {
-                return string_.capacity;
             }
+            return string_.capacity;
         }
 
         [[nodiscard]] const char *data() const noexcept {
             if (is_short()) {
                 return string_small.string;
-            } else {
-                return string_.string;
             }
+            return string_.string;
         }
 
+        template<Size Temp>
         // under progress, could be very buggy and slow, vectorization could help a lot in this
         [[nodiscard("[strings] You must check the return value since the function returns std::nullopt if it fails to find the substring")]]
-        std::optional<std::uint64_t> find(const string &sub) {
-// AVX2/AVX512 gate wouldn't make sense here and it would cause repetition, so a generic SSE branch should be fine for SSO strings
-// in case of both being SSO and "this" being SSO and sub being heap due to me allowing forced arbitrary heap allocation
-// for strings so if the size of sub isn't greater than "this"'s size then I will have to so the same thing as both SSO but with heap overhead
-#if defined(__SSE2__)
-            bool is_found = true;
-            if (this->is_short()) {
-                if (sub.is_short()) {
-                    if (sub.size() > this->size()) {
-                        return std::nullopt;
-                    }
-                    // So I will need to check if the size >= 16 and use SSE and potentially make a separate tail loop to iterate
-                    if (this->size() >= 16) {
-                        // NOW I will first check index 0 of sub with 16 bytes of SSO string, if found then we first check sub's size and check 1-6 elements
-                        // for last index of sub and if not found then we SHIFT to index 7-22 to find the last index of sub within that SSO string
-                        // THEN we subtract from last index where the last index of sub was found with the first index and compare if the size of sub <= the current string
-                        // If sub is bigger then the portion is not valid and go back to first step otherwise we do more comparisons to find if it's the substr or not
-                        // otherwise step 1 or well if we reach the end of string then tough shit the substr isn't there and it will return std::nullopt
-                    }
-                    std::size_t i = 0;
-                    while (this->string_small.string[i] != '\0') {
-                        if (this->string_small.string[i] == sub.string_small.string[0]) {
-                            std::size_t j = i;
-                            while (sub.string_small.string[j] != '\0') {
-                                if (this->string_small.string[j] != sub.string_small.string[j]) {
-                                    is_found = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
+        std::optional<std::size_t> find(const string<Temp> &sub) {
+            // AVX2/AVX512 gate wouldn't make sense here and it would cause repetition, so a generic SSE branch should be fine for SSO strings
+            // in case of both being SSO and "this" being SSO and sub being heap due to me allowing forced arbitrary heap allocation
+            // for strings so if the size of sub isn't greater than "this"'s size then I will have to so the same thing as both SSO but with heap overhead
+            // Only need to use it if bytes are less than 16
+            const auto find_scalar = [](const char *a, const char *b, const std::uint8_t bytes) -> bool {
+                // From what I understood, we are loading 4 general purpose registers and loading the buffers into those registers
+                // and we are doing XOR with a and b to find if they are equal (since in XOR 1 XOR 1 is 0) and then an
+                // OR operation to combine the two GPR into a single register and we compare if its 0 or not
+                if (bytes >= 8) {
+                    std::uint64_t a1, b1, a2, b2;
+                    std::memcpy(&a1, a, 8);
+                    std::memcpy(&b1, b, 8);
+                    std::memcpy(&a2, a + (bytes - 8), 8);
+                    std::memcpy(&b2, b + (bytes - 8), 8);
+                    return ((a1 ^ b1) | (a2 ^ b2)) == 0;
                 }
+                if (bytes >= 4) {
+                    std::uint32_t a1, b1, a2, b2;
+                    std::memcpy(&a1, a, 4);
+                    std::memcpy(&b1, b, 4);
+                    std::memcpy(&a2, a + (bytes - 4), 4);
+                    std::memcpy(&b2, b + (bytes - 4), 4);
+                    return ((a1 ^ b1) | (a2 ^ b2)) == 0;
+                }
+                if (bytes >= 2) {
+                    std::uint16_t a1, b1, a2, b2;
+                    std::memcpy(&a1, a, 2);
+                    std::memcpy(&b1, b, 2);
+                    std::memcpy(&a2, a + (bytes - 2), 2);
+                    std::memcpy(&b2, b + (bytes - 2), 2);
+                    return ((a1 ^ b1) | (a2 ^ b2)) == 0;
+                }
+                return *a == *b;
+            };
+            if (sub.size() == 0) {
+                return std::nullopt;
             }
-#else
-            bool is_found = true;
             if (this->is_short()) {
                 if (sub.is_short()) {
-                    if (sub.size() > this->size()) {
+                    std::uint8_t this_size_small = this->string_small.size & 0x7F;
+                    if ((sub.string_small.size & 0x7F) > this_size_small) {
                         return std::nullopt;
                     }
+                    const __m128i first = _mm_loadu_si128(reinterpret_cast<const __m128i *>(this->string_small.string));
+                    const __m128i ele = _mm_set1_epi8(sub.string_small.string[0]);
+                    std::uint32_t mask = _mm_movemask_epi8(_mm_cmpeq_epi8(first, ele));
+                    if (this->size() > 16) {
+                        // Since the first 16 bytes don't have the start, we can just check once at the other end and do scalar comparisons
+                        if (!mask) {
+                            const __m128i second = _mm_loadu_si128(
+                                reinterpret_cast<const __m128i *>(this->string_small.string + (this->size() - 16)));
+                            const std::uint16_t mask1 = _mm_movemask_epi8(_mm_cmpeq_epi8(second, ele));
+                            if (!mask1) {
+                                return std::nullopt;
+                            }
+                            std::uint8_t start = (this->size() - 16) + std::countr_zero(mask1);
+                            while (start + sub.size() <= this->size()) {
+                                if (find_scalar(&this->string_small.string[start], sub.string_small.string,
+                                                sub.size())) {
+                                    return start;
+                                }
+                                ++start;
+                            }
+                            return std::nullopt;
+                        }
+                        std::uint8_t start = std::countr_zero(mask);
+                        const std::uint16_t check = sub.size() < 16 ? (1 << sub.size()) - 1 : 0xFFFF;
+                        if (sub.size() < 16) {
+                            const __m128i substr = _mm_loadu_si128(
+                                reinterpret_cast<const __m128i *>(sub.string_small.string));
+                            while (this->size() - start >= 16) {
+                                const __m128i second = _mm_loadu_si128(
+                                    reinterpret_cast<const __m128i *>(this->string_small.string + start));
+                                const std::uint16_t mask1 = _mm_movemask_epi8(_mm_cmpeq_epi8(second, substr));
+                                if ((check & mask1) == check) {
+                                    return start;
+                                }
+                                ++start;
+                            }
+                            while (start + sub.size() <= this->size()) {
+                                if (find_scalar(&this->string_small.string[start], sub.string_small.string,
+                                                sub.size())) {
+                                    return start;
+                                }
+                                ++start;
+                            }
+                            return std::nullopt;
+                        }
+                        std::uint16_t mask1{};
+                        const __m128i substr = _mm_loadu_si128(
+                            reinterpret_cast<const __m128i *>(sub.string_small.string));
+                        while (start + sub.size() <= this->size()) {
+                            const __m128i second = _mm_loadu_si128(
+                                reinterpret_cast<const __m128i *>(this->string_small.string + start));
+                            mask1 = _mm_movemask_epi8(_mm_cmpeq_epi8(second, substr));
+                            if ((check & mask1) == check && sub.size() == 16) {
+                                return start;
+                            }
+                            if (Temp != size_32 && (check & mask1) == check) {
+                                if (find_scalar(&this->string_small.string[start + 16], &sub.string_small.string[16],
+                                                sub.size() - 16)) {
+                                    return start;
+                                }
+                            }
+                            ++start;
+                        }
+                        return std::nullopt;
+                    }
+                    mask &= (1u << (this->size() - sub.size() + 1)) - 1;
+                    while (mask) {
+                        const std::uint8_t i = std::countr_zero(mask);
+                        if (find_scalar(&this->string_small.string[i], sub.string_small.string, sub.size())) {
+                            return i;
+                        }
+                        mask &= mask - 1;
+                    }
+                    return std::nullopt;
+                }
+                if (sub.size() > this->size()) {
+                    return std::nullopt;
+                }
+                const __m128i first = _mm_loadu_si128(reinterpret_cast<const __m128i *>(this->string_small.string));
+                const __m128i ele = _mm_set1_epi8(sub.string_.string[0]);
+                std::uint32_t mask = _mm_movemask_epi8(_mm_cmpeq_epi8(first, ele));
+                if (this->size() > 16) {
+                    // Since the first 16 bytes don't have the start, we can just check once at the other end and do scalar comparisons
+                    if (!mask) {
+                        const __m128i second = _mm_loadu_si128(
+                            reinterpret_cast<const __m128i *>(this->string_small.string + (this->size() - 16)));
+                        const std::uint16_t mask1 = _mm_movemask_epi8(_mm_cmpeq_epi8(second, ele));
+                        if (!mask1) {
+                            return std::nullopt;
+                        }
+                        std::uint8_t start = (this->size() - 16) + std::countr_zero(mask1);
+                        while (start + sub.size() <= this->size()) {
+                            if (find_scalar(&this->string_small.string[start], sub.string_.string, sub.size())) {
+                                return start;
+                            }
+                            ++start;
+                        }
+                        return std::nullopt;
+                    }
+                    std::uint8_t start = std::countr_zero(mask);
+                    const std::uint16_t check = sub.size() < 16 ? (1 << sub.size()) - 1 : 0xFFFF;
+                    if (sub.size() < 16) {
+                        const __m128i substr = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sub.string_.string));
+                        while (this->size() - start >= 16) {
+                            const __m128i second = _mm_loadu_si128(
+                                reinterpret_cast<const __m128i *>(this->string_small.string + start));
+                            const std::uint16_t mask1 = _mm_movemask_epi8(_mm_cmpeq_epi8(second, substr));
+                            if ((check & mask1) == check) {
+                                return start;
+                            }
+                            ++start;
+                        }
+                        while (start + sub.size() <= this->size()) {
+                            if (find_scalar(&this->string_small.string[start], sub.string_.string, sub.size())) {
+                                return start;
+                            }
+                            ++start;
+                        }
+                        return std::nullopt;
+                    }
+                    std::uint16_t mask1{};
+                    const __m128i substr = _mm_loadu_si128(reinterpret_cast<const __m128i *>(sub.string_.string));
+                    while (start + sub.size() <= this->size()) {
+                        const __m128i second = _mm_loadu_si128(
+                            reinterpret_cast<const __m128i *>(this->string_small.string + start));
+                        mask1 = _mm_movemask_epi8(_mm_cmpeq_epi8(second, substr));
+                        if ((check & mask1) == check && sub.size() == 16) {
+                            return start;
+                        }
+                        if ((check & mask1) == check) {
+                            if (find_scalar(&this->string_small.string[start + 16], &sub.string_.string[16],
+                                            sub.size() - 16)) {
+                                return start;
+                            }
+                        }
+                        ++start;
+                    }
+                    return std::nullopt;
+                }
+                mask &= (1u << (this->size() - sub.size() + 1)) - 1;
+                while (mask) {
+                    const std::uint8_t i = std::countr_zero(mask);
+                    if (find_scalar(&this->string_small.string[i], sub.string_.string, sub.size())) {
+                        return i;
+                    }
+                    mask &= mask - 1;
+                }
+                return std::nullopt;
+            }
+            // This is for finding from stack substring and searching in heap allocated string, I will make 3 paths
+            // for x86_64 i.e. AVX512, AVX2, SSE4.2 and maybe SWAR fallback
+            if (sub.is_short()) {
+                if (sub.size() > this->size()) {
+                    return std::nullopt;
+                }
+#ifdef __AVX512BW__
                 std::size_t i = 0;
-                    while (this->string_small.string[i] != '\0') {
-                        if (this->string_small.string[i] == sub.string_small.string[0]) {
-                            std::size_t j = i;
-                            while (sub.string_small.string[j] != '\0') {
-                                if (this->string_small.string[j] != sub.string_small.string[j]) {
-                                    is_found = false;
-                                    break;
-                                }
-                            }
+                std::size_t size_tail = this->size() % 64;
+                std::size_t size_vectorized = this->size() - size_tail;
+                while (i != size_vectorized) {
+                    __m512i first = _mm512_loadu_epi8(reinterpret_cast<const __m512i *>this->string_.string + i);
+                    __m512i ele = _mm512_set1_epi8(sub.string_small.string[0]);
+                    __mmask32 mask = _mm512_cmpeq_epi8_mask(first, ele);
+                    if (mask != 0) {
+                        std::uint8_t j = 0;
+
+                        if (sub.size() >= 16) {
+                            std::uint8_t sub_size_tail = sub.size() % 16;
+                            std::uint8_t sub_size_vectorized = sub.size() - sub_size_tail;
+                        } else {
                         }
-                    }
-                } else {
-                    if (sub.size() > this->size()) {
-                        return std::nullopt;
+                        while ()
+
                     }
                 }
-            } else {
-                if (sub.is_short()) {
-                    std::size_t i = 0;
-                    while (this->string_.string[i] != '\0') {
-                        if (this->string_.string[i] == sub.string_small.string[0]) {
-                            std::size_t j = i;
-                            while (sub.string_small.string[j] != '\0') {
-                                if (this->string_.string[j] != sub.string_small.string[j]) {
-                                    is_found = false;
-                                    break;
-                                }
-                                j++;
-                            }
-                        }
-                        i++;
-                    }
-                    if (is_found) {
-                        return i;
-                    }
-                    return std::nullopt;
-                } else {
-                    std::size_t i = 0;
-                    while (this->string_.string[i] != '\0') {
-                        if (this->string_.string[i] == sub.string_.string[0]) {
-                            std::size_t j = i;
-                            while (sub.string_.string[j] != '\0') {
-                                if (this->string_.string[j] != sub.string_.string[j]) {
-                                    is_found = false;
-                                    break;
-                                }
-                                j++;
-                            }
-                        }
-                    }
-                    if (is_found) {
-                        return i;
-                    }
-                    return std::nullopt;
-                }
+#elifdef __AVX2__
+
+#endif
             }
             return std::nullopt;
-#endif
         }
 
 
-        void reserve(std::uint64_t bytes) {
-            T len;
+        void reserve(std::size_t bytes) {
+            std::size_t len, current_capacity;
             const char *src;
             get_len_and_data(*this, len, src);
             if (bytes < len) {
-                std::cerr << "strings::string: requested capacity " << bytes << " is smaller than current size " << len
-                        << '\n';
                 std::abort();
             }
             if (bytes > SIZE_T_MAX) {
-                std::cerr << "strings::string: requested capacity " << bytes << " exceeds maximum allowed size (" <<
-                        SIZE_T_MAX << ")\n";
                 std::abort();
             }
-            T current_capacity;
             if (is_short()) {
                 current_capacity = sizeof(string_small.string);
             } else {
@@ -546,7 +635,7 @@ namespace strings {
                 std::memcpy(string_small.string, temp, len + 1);
                 string_small.size = len | 0x80;
             } else {
-                char *buf = new char[bytes];
+                auto buf = new char[bytes];
                 std::memcpy(buf, src, len + 1);
                 if (!is_short()) {
                     delete[] string_.string;
@@ -587,8 +676,7 @@ namespace strings {
                     break;
                 }
                 if (s.is_short()) {
-                    uint8_t sso_len = s.string_small.size & 0x7F;
-                    if ((sso_len) == (SIZE_SSO - 2)) {
+                    if (std::uint8_t sso_len = s.string_small.size & 0x7F; (sso_len) == (SIZE_SSO - 2)) {
                         realloc(s, sso_len * 2);
                         s.string_.string[s.string_.size++] = temp;
                     } else {
@@ -610,57 +698,84 @@ namespace strings {
             return in;
         }
 
-        bool operator==(const string &other) const noexcept {
-            T len1, len2;
-            char *str1;
-            char *str2;
-            get_len_and_data(this, len1, str1);
-            get_len_and_data(other, len2, str2);
+        [[nodiscard]] std::strong_ordering operator<=>(const char *other) const noexcept {
+            std::size_t min_len, len1;
+            const std::size_t len2 = std::strlen(other);
+            const char *str1;
+            get_len_and_data(*this, len1, str1);
+            if (len1 < len2) {
+                min_len = len1;
+            } else {
+                min_len = len2;
+            }
+            if (const int cmp = std::memcmp(str1, other, min_len); cmp != 0) {
+                if (cmp < 0) {
+                    return std::strong_ordering::less;
+                }
+                return std::strong_ordering::greater;
+            }
+            return len1 <=> len2;
+        }
+
+        [[nodiscard]] bool operator==(const char *other) const noexcept {
+            std::size_t len1;
+            const char *str1;
+            get_len_and_data(*this, len1, str1);
+            const std::size_t len2 = std::strlen(other);
+            return len1 == len2 && std::memcmp(str1, other, len1) == 0;
+        }
+
+        template<Size Temp>
+        [[nodiscard]] std::strong_ordering operator<=>(const string<Temp> &other) const noexcept {
+            std::size_t min_len, len1;
+            const char *str1;
+            get_len_and_data(*this, len1, str1);
+            const std::size_t len2 = other.size();
+            const char *str2 = other.data();
+            if (len1 < len2) {
+                min_len = len1;
+            } else {
+                min_len = len2;
+            }
+            if (const int cmp = std::memcmp(str1, str2, min_len); cmp != 0) {
+                if (cmp < 0) {
+                    return std::strong_ordering::less;
+                }
+                return std::strong_ordering::greater;
+            }
+            return len1 <=> len2;
+        }
+
+        template<Size Temp>
+        [[nodiscard]] bool operator==(const string<Temp> &other) const noexcept {
+            std::size_t len1;
+            const char *str1;
+            get_len_and_data(*this, len1, str1);
+            const std::size_t len2 = other.size();
+            const char *str2 = other.data();
             return len1 == len2 && std::memcmp(str1, str2, len1) == 0;
         }
 
-        bool operator!=(const string &other) const noexcept {
-            return !(*this == other);
-        }
+        std::strong_ordering operator<=>(const str &other) const noexcept;
 
-        bool operator<(const string &other) const noexcept {
-            return compare(other) < 0;
-        }
+        bool operator==(const str &other) const noexcept;
 
-        bool operator>(const string &other) const noexcept {
-            return compare(other) > 0;
-        }
-
-        bool operator<=(const string &other) const noexcept {
-            return compare(other) <= 0;
-        }
-
-        bool operator>=(const string &other) const noexcept {
-            return compare(other) >= 0;
-        }
-
-        char operator[](T index) const noexcept {
+        [[nodiscard]] char operator[](T index) const noexcept {
             if (is_short()) {
-                return string_small.string[index];
-            } else {
-                return *(string_.string + index);
+                return *string_small.string + index;
             }
+            return *(string_.string + index);
         }
 
         [[nodiscard]] constexpr const char *begin() const noexcept {
-            if (is_short()) {
-                return string_small.string;
-            } else {
-                return string_.string;
-            }
+            return this->data();
         }
 
         [[nodiscard]] constexpr const char *end() const noexcept {
             if (is_short()) {
                 return string_small.string + (string_small.size & 0x7F);
-            } else {
-                return string_.string + string_.size;
             }
+            return string_.string + string_.size;
         }
 
         void force_dealloc() {
@@ -681,88 +796,8 @@ namespace strings {
     // Immutable string type (functionally same as &str from Rust and std::string_view from libg++)
     class str {
         const char *str_;
-        std::uint64_t size_;
+        std::size_t size_;
         friend class string<>;
-
-        [[nodiscard]] std::int64_t compare(const str &other) const noexcept {
-            std::uint64_t min_len;
-            if (size_ < other.size_) {
-                min_len = size_;
-            } else {
-                min_len = other.size_;
-            }
-            const std::int64_t cmp = std::memcmp(str_, other.str_, min_len);
-            if (cmp != 0) {
-                return cmp;
-            }
-            if (size_ < other.size_) {
-                return -1;
-            }
-            if (size_ > other.size_) {
-                return 1;
-            }
-            return 0;
-        }
-
-        [[nodiscard]] std::int64_t compare(const string<> &other) const noexcept {
-            std::uint64_t min_len;
-            if (other.is_short()) {
-                if (size_ < other.string_small.size) {
-                    min_len = size_;
-                } else {
-                    min_len = other.string_small.size;
-                }
-                const std::int64_t cmp = std::memcmp(str_, other.string_small.string, min_len);
-                if (cmp != 0) {
-                    return cmp;
-                }
-                if (size_ < other.string_small.size) {
-                    return -1;
-                }
-                if (size_ > other.string_small.size) {
-                    return 1;
-                }
-                return 0;
-            } else {
-                if (size_ < other.string_.size) {
-                    min_len = size_;
-                } else {
-                    min_len = other.string_.size;
-                }
-                const std::int64_t cmp = std::memcmp(str_, other.string_.string, min_len);
-                if (cmp != 0) {
-                    return cmp;
-                }
-                if (size_ < other.string_.size) {
-                    return -1;
-                }
-                if (size_ > other.string_.size) {
-                    return 1;
-                }
-                return 0;
-            }
-        }
-
-        std::int64_t compare(const char *other) const noexcept {
-            std::uint64_t min_len;
-            std::uint64_t csize = std::strlen(other);
-            if (size_ < csize) {
-                min_len = size_;
-            } else {
-                min_len = csize;
-            }
-            const std::int64_t cmp = std::memcmp(str_, other, min_len);
-            if (cmp != 0) {
-                return cmp;
-            }
-            if (size_ < csize) {
-                return -1;
-            }
-            if (size_ > csize) {
-                return 1;
-            }
-            return 0;
-        }
 
     public:
         str() {
@@ -775,8 +810,7 @@ namespace strings {
             size_ = std::strlen(s);
         }
 
-        template<typename U>
-        str(const string<U> &s) noexcept {
+        str(const string<> &s) noexcept {
             // Can't use get_len_and_data() because of template datatype mismatch :(
             if (s.is_short()) {
                 str_ = s.string_small.string;
@@ -791,93 +825,97 @@ namespace strings {
             return str_;
         }
 
-        [[nodiscard]] constexpr std::uint64_t size() const noexcept {
+        [[nodiscard]] constexpr std::size_t size() const noexcept {
             return size_;
         }
 
         friend std::ostream &operator<<(std::ostream &out, const str &s) {
-            out.write(s.str_, static_cast<std::int32_t>(s.size_));
+            out.write(s.data(), static_cast<long>(s.size()));
             return out;
         }
 
-        bool operator==(const str &other) const noexcept {
-            return size_ == other.size_ && std::memcmp(str_, other.str_, size_) == 0;
-        }
-
-        bool operator!=(const str &other) const noexcept {
-            return !(*this == other);
-        }
-
-        bool operator<(const str &other) const noexcept {
-            return compare(other) < 0;
-        }
-
-        bool operator>(const str &other) const noexcept {
-            return compare(other) > 0;
-        }
-
-        bool operator<=(const str &other) const noexcept {
-            return compare(other) <= 0;
-        }
-
-        bool operator>=(const str &other) const noexcept {
-            return compare(other) >= 0;
-        }
-
-        bool operator==(const string<> &other) const noexcept {
-            if (other.is_short()) {
-                return size_ == (other.string_small.size & 0x7F) && std::memcmp(str_, other.string_small.string, size_)
-                       == 0;
+        [[nodiscard]] std::strong_ordering operator<=>(const str &other) const noexcept {
+            std::size_t min_len;
+            if (size() < other.size()) {
+                min_len = size();
             } else {
-                return size_ == other.string_.size && std::memcmp(str_, other.string_.string, size_) == 0;
+                min_len = other.size();
             }
+            if (const int cmp = std::memcmp(this->data(), other.data(), min_len); cmp != 0) {
+                if (size() < other.size()) {
+                    return std::strong_ordering::less;
+                }
+                return std::strong_ordering::greater;
+            }
+            return size() <=> other.size();
         }
 
-        bool operator!=(const string<> &other) const noexcept {
-            return !(*this == other);
+        [[nodiscard]] bool operator==(const str &other) const noexcept {
+            return size() == other.size() && std::memcmp(this->data(), other.data(), size()) == 0;
         }
 
-        bool operator<(const string<> &other) const noexcept {
-            return compare(other) < 0;
+        template<Size Temp>
+        [[nodiscard]] std::strong_ordering operator<=>(const string<Temp> &other) const noexcept {
+            std::size_t min_len;
+            if (other.is_short()) {
+                if (size() < other.string_small.size) {
+                    min_len = size();
+                } else {
+                    min_len = other.string_small.size;
+                }
+                if (const int cmp = std::memcmp(this->data(), other.string_small.string, min_len); cmp != 0) {
+                    if (size() < other.string_small.size) {
+                        return std::strong_ordering::less;
+                    }
+                    return std::strong_ordering::greater;
+                }
+                return size() <=> other.string_small.size;
+            }
+            if (size_ < other.string_.size) {
+                min_len = size();
+            } else {
+                min_len = other.string_.size;
+            }
+            if (const int cmp = std::memcmp(this->data(), other.string_.string, min_len); cmp != 0) {
+                if (size() < other.string_.size) {
+                    return std::strong_ordering::less;
+                }
+                return std::strong_ordering::greater;
+            }
+            return size() <=> other.string_.size;
         }
 
-        bool operator>(const string<> &other) const noexcept {
-            return compare(other) > 0;
+        template<Size Temp>
+        [[nodiscard]] bool operator==(const string<Temp> &other) const noexcept {
+            return size() == other.size() && std::memcmp(this->data(), other.data(), size()) == 0;
         }
 
-        bool operator<=(const string<> &other) const noexcept {
-            return compare(other) <= 0;
+        [[nodiscard]] std::strong_ordering operator<=>(const char *other) const noexcept {
+            std::size_t min_len;
+            const std::size_t c_size = std::strlen(other);
+            if (size() < c_size) {
+                min_len = size();
+            } else {
+                min_len = c_size;
+            }
+            if (const std::size_t cmp = std::memcmp(this->data(), other, min_len); cmp != 0) {
+                if (cmp < 0) {
+                    return std::strong_ordering::less;
+                }
+                return std::strong_ordering::greater;
+            }
+            return size() <=> c_size;
         }
 
-        bool operator>=(const string<> &other) const noexcept {
-            return compare(other) >= 0;
+        [[nodiscard]] bool operator==(const char *other) const noexcept {
+            return size() == std::strlen(other) && std::memcmp(this->data(), other, size()) == 0;
         }
 
-        bool operator==(const char *other) const noexcept {
-            return size_ == std::strlen(other) && std::memcmp(str_, other, size_) == 0;
+        [[nodiscard]] bool operator!=(const char *other) const noexcept {
+            return this->data() != other;
         }
 
-        bool operator!=(const char *other) const noexcept {
-            return !(*this == other);
-        }
-
-        bool operator<(const char *other) const noexcept {
-            return compare(other) < 0;
-        }
-
-        bool operator>(const char *other) const noexcept {
-            return compare(other) > 0;
-        }
-
-        bool operator<=(const char *other) const noexcept {
-            return compare(other) <= 0;
-        }
-
-        bool operator>=(const char *other) const noexcept {
-            return compare(other) >= 0;
-        }
-
-        constexpr char operator[](const std::uint64_t index) const noexcept {
+        [[nodiscard]] constexpr char operator[](const std::size_t index) const noexcept {
             return *(str_ + index);
         }
 
@@ -886,34 +924,47 @@ namespace strings {
         }
 
         [[nodiscard]] constexpr const char *end() const noexcept {
-            return str_ + size_;
+            return str_ + size();
         }
     };
 
-
-    template<>
-    inline std::int64_t string<>::compare(const str &other) const noexcept {
-        std::uint64_t min_len;
-        std::uint64_t len1;
+    template<Size Temp>
+    [[nodiscard]] std::strong_ordering string<Temp>::operator<=>(const str &other) const noexcept {
+        std::size_t min_len;
+        std::size_t len1;
         const char *str1;
         get_len_and_data(*this, len1, str1);
-        if (len1 < other.size_) {
+        if (len1 < other.size()) {
             min_len = len1;
         } else {
-            min_len = other.size_;
+            min_len = other.size();
         }
-        const int cmp = std::memcmp(str1, other.str_, min_len);
-        if (cmp != 0) {
-            return cmp;
+        if (const int cmp = std::memcmp(str1, other.data(), min_len); cmp != 0) {
+            if (cmp < 0) {
+                return std::strong_ordering::less;
+            }
+            return std::strong_ordering::greater;
         }
-        if (len1 < other.size_) {
-            return -1;
-        }
-        if (len1 > other.size_) {
-            return 1;
-        }
-        return 0;
+        return len1 <=> other.size();
+    }
+
+    template<Size Temp>
+    [[nodiscard]] bool string<Temp>::operator==(const str &other) const noexcept {
+        return this->size() == other.size() && std::memcmp(this->data(), other.data(), other.size()) == 0;
     }
 }
 
+template<strings::Size Temp>
+struct std::formatter<strings::string<Temp> > : std::formatter<std::string> {
+    auto format(const strings::string<> &string, std::format_context &ctx) const {
+        return std::formatter<std::string>::format(string.data(), ctx);
+    }
+};
+
+template<>
+struct std::formatter<strings::str> : std::formatter<std::string> {
+    auto format(const strings::str &string, std::format_context &ctx) const {
+        return std::formatter<std::string>::format(string.data(), ctx);
+    }
+};
 #endif
