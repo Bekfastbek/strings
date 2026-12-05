@@ -3,13 +3,15 @@
 #include <optional>
 #include <print>
 
+using namespace strings;
+
 int main() {
-    strings::string str1 = "This is a test for SSO";
-    strings::string<strings::size_32> view = "test";
-    const strings::string view1 = "test";
-    const strings::str view2 = "test";
-    const strings::str view3 = "test";
-    const strings::str view4 = "test1";
+    string str1 = "This is a test for SSO";
+    string<size_32> view = "test";
+    const string view1 = "test";
+    const str view2 = "test";
+    const str view3 = "test";
+    const str view4 = "test1";
 
     // C strings on the stack
     constexpr char stack_equal[] = "test";
